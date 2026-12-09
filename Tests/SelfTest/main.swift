@@ -133,9 +133,17 @@ check(decoder.predictor == 32_767 && decoder.stepIndex == 88, "ADPCM state clamp
 
 check(
     PCMPostprocessor.process([0, 1000, 0], gainDB: 0) == [0, 500, 0] &&
-        PCMPostprocessor.process([20_000], gainDB: 24) == [Int16.max] &&
         PCMPostprocessor.process([20_000], gainDB: .infinity) == [20_000],
-    "PCM smoothing and gain clamp"
+    "PCM smoothing keeps unity gain when the setting is not finite"
+)
+check(
+    {
+        // +24 dB 会把 20_000 推到 316_000，旧实现直接钳成 32767（方波）；
+        // 软限幅后必须压在满幅以下，作为“不再削顶”的回归锚点。
+        let limited = PCMPostprocessor.process([20_000], gainDB: 24)
+        return limited.count == 1 && limited[0] > 32_000 && limited[0] < Int16.max
+    }(),
+    "PCM gain is soft-limited below full scale instead of hard clipping"
 )
 
 var accumulator = FrameAccumulator()
@@ -413,6 +421,31 @@ check(
         AudioSampleMath.clampGainDB(-30) == -24 &&
         AudioSampleMath.clampGainDB(6) == 6,
     "audio gain clamp rejects non-finite and caps at 24 dB"
+)
+check(
+    AudioSampleMath.gainFactor(fromDB: 0) == 1 &&
+        abs(AudioSampleMath.gainFactor(fromDB: 20) - 10) < 0.000_1 &&
+        abs(AudioSampleMath.gainFactor(fromDB: 24) - pow(10.0, 24.0 / 20.0)) < 0.000_1 &&
+        AudioSampleMath.gainFactor(fromDB: 999) == AudioSampleMath.gainFactor(fromDB: 24),
+    "audio gain factor converts dB to linear and clamps like clampGainDB"
+)
+check(
+    // knee 以下必须原样通过，否则语音主体会被压。
+    AudioSampleMath.softLimit(0.5) == 0.5 &&
+        AudioSampleMath.softLimit(-0.5) == -0.5 &&
+        AudioSampleMath.softLimit(0) == 0 &&
+        // 超过 knee 只压峰值，绝不反向、绝不越过 ceiling。
+        AudioSampleMath.softLimit(1.0) > 0.75 &&
+        AudioSampleMath.softLimit(1.0) < 0.98 &&
+        AudioSampleMath.softLimit(20.0) <= 0.98 + 1e-9 &&
+        AudioSampleMath.softLimit(-20.0) >= -0.98 - 1e-9 &&
+        // 单调：输入越大输出不会变小。
+        AudioSampleMath.softLimit(2.0) > AudioSampleMath.softLimit(1.0) &&
+        // 参数传反时退化为饱和，不能翻相或除零。
+        AudioSampleMath.softLimit(5.0, knee: 0.9, ceiling: 0.8) == 0.8 &&
+        AudioSampleMath.softLimit(5.0, knee: 0.5, ceiling: -1) == 0 &&
+        !AudioSampleMath.softLimit(.nan).isNaN,
+    "audio soft limit is linear below knee, monotonic above, and survives bad parameters"
 )
 check(
     AudioSampleMath.clamp(5, to: 0...88) == 5 &&

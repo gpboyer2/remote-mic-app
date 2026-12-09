@@ -96,6 +96,8 @@ final class AppSettings: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        // 保留 +10 dB：小声说话仍然需要这一档提升，豆包才听得见；
+        // 削顶问题交给 PCMPostprocessor 的软限幅处理，不再靠把增益降成 0 来解决。
         gainDB = defaults.object(forKey: Keys.gainDB) == nil
             ? 10.0
             : defaults.double(forKey: Keys.gainDB)

@@ -9,7 +9,7 @@ enum TestToneGenerator {
         guard sampleRate > 0 else { return [] }
         let frameCount = Int((sampleRate * duration).rounded())
         guard frameCount > 0 else { return [] }
-        let peak = Double(Int16.max) * amplitude
+        let peak = Double(AudioSampleMath.int16UpperBound) * amplitude
         return (0..<frameCount).map { index in
             let phase = 2.0 * Double.pi * frequency * Double(index) / sampleRate
             return Int16((peak * sin(phase)).rounded())

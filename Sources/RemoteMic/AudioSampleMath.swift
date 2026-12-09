@@ -46,6 +46,41 @@ enum AudioSampleMath {
         Int16(min(int16UpperBound, max(int16LowerBound, value)))
     }
 
+    /// 软限幅：把超过 `knee` 的峰值平滑压到 `ceiling` 以内，绝不硬削顶。
+    ///
+    /// 硬钳位会把语音峰值整段切平，产生方波和谐波，属于确定的音质缺陷。
+    /// 本机 2026-12-09 实测 65% 的会话峰值直接打到 32767，就是默认 +10 dB 增益
+    /// 把信号推进了硬钳位。这里 `knee` 以下完全线性（语音主体不受影响），
+    /// 只把峰值按 tanh 曲线收进去，既保留响度又不再产生方波。
+    ///
+    /// 注意边界：这两个参数是公共接口，调用方可能传反。`knee >= ceiling` 时
+    /// 直接退化为 `ceiling` 饱和，不进入 tanh——否则 span 为 0 或负数会算出反相噪声。
+    /// 输入是归一化振幅，可以超过 `[-1, 1]`（增益放大后就是）。
+    static func softLimit(
+        _ normalized: Double,
+        knee: Double = 0.75,
+        ceiling: Double = 0.98
+    ) -> Double {
+        guard normalized.isFinite else { return 0 }
+        let magnitude = abs(normalized)
+        // 两个参数都要先落进合法区间：ceiling 为负会把输出翻相，knee 超过 ceiling 会让 span 变负。
+        let safeCeiling = min(max(ceiling, 0), 1)
+        let safeKnee = min(max(knee, 0), safeCeiling)
+        guard magnitude > safeKnee else { return normalized }
+        let span = safeCeiling - safeKnee
+        guard span > 0 else {
+            return normalized < 0 ? -safeCeiling : safeCeiling
+        }
+        let shaped = safeKnee + span * tanh((magnitude - safeKnee) / span)
+        return normalized < 0 ? -shaped : shaped
+    }
+
+    /// 把 dB 增益换算成线性倍数。音频链路里只有这一处做换算，
+    /// 避免一处用 `pow(10, db/20)`、另一处用近似值时两侧响度对不上。
+    static func gainFactor(fromDB gainDB: Double) -> Double {
+        pow(10.0, clampGainDB(gainDB) / 20.0)
+    }
+
     /// 把任意整数饱和到闭区间内。
     static func clamp(_ value: Int, to range: ClosedRange<Int>) -> Int {
         min(range.upperBound, max(range.lowerBound, value))

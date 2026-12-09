@@ -130,9 +130,13 @@ enum PCMPostprocessor {
                 ) >> 2
             }
         }
-        let gain = pow(10.0, AudioSampleMath.clampGainDB(gainDB) / 20.0)
+        let gain = AudioSampleMath.gainFactor(fromDB: gainDB)
+        let fullScale = Double(AudioSampleMath.int16UpperBound)
         return filtered.map { value in
-            AudioSampleMath.clampToInt16(Int((Double(value) * gain).rounded()))
+            // 先归一化再软限幅，最后落回 Int16：不再让峰值在钳位处变成方波。
+            let normalized = Double(value) * gain / fullScale
+            let limited = AudioSampleMath.softLimit(normalized)
+            return AudioSampleMath.clampToInt16(Int((limited * fullScale).rounded()))
         }
     }
 }

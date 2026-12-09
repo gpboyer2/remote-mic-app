@@ -646,7 +646,9 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
         voiceOutputChunkCount += 1
         let accepted = audioOutput.enqueue(samples: samples)
         if !accepted || voiceOutputChunkCount == 1 || voiceOutputChunkCount.isMultiple(of: 20) {
-            let peak = samples.reduce(0) { max($0, abs(Int($1))) }
+            // 峰值统一走 AudioSampleMath：这里以前自己 `reduce(abs(Int))`，
+            // 遇到 Int16.min 会得到 32768，和蓝牙侧日志的 32767 对不上，正是分叉的来源。
+            let peak = AudioSampleMath.peakMagnitude(of: samples)
             AppLogger.shared.write(
                 "VOICE AUDIO output chunk=\(voiceOutputChunkCount) samples=\(samples.count) " +
                     "peak=\(peak) accepted=\(accepted)"
