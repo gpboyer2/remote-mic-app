@@ -17,9 +17,11 @@ BASE="$HOME/Library/Application Support/RemoteMicWatchdog"
 AGENTS="$HOME/Library/LaunchAgents"
 CURRENT_UID="$(id -u)"
 LABELS=(com.peng.miremote-mute-guard com.peng.miremote-watchdog)
-# 运行时直接执行的脚本/源码：软链接到本仓库源码目录。
-# 唯一真相源在源码，改一次处处生效；cp 出去的副本会漂移（2026-12-11 判据改动的教训）。
-LINK_FILES=(build.sh lib.sh watchdog.sh mute-guard.sh install-helper.sh uninstall-helper.sh)
+# 运行时直接执行的脚本/源码实体副本（install.sh 自身是安装器，不部署到运行时）。
+# 必须是实体副本：软链接指向桌面源码时，launchd 执行报 Operation not permitted（退出码 126），
+# 看门狗会从安装那一刻起彻底停摆（2026-12-11 实测）。
+# 唯一真相源仍是源码：sync-source.sh 负责从源码刷新副本并校验一致，杜绝漂移。
+DEPLOY_FILES=(build.sh lib.sh watchdog.sh mute-guard.sh install-helper.sh uninstall-helper.sh)
 SWIFT_FILES=(CoreAudioDevice.swift probe.swift unmute.swift level.swift)
 
 mkdir -p "$BASE/bin" "$BASE/launchd" "$AGENTS"
@@ -28,15 +30,20 @@ echo "==> 1/3 编译工具"
 bash "$SRC/build.sh" "$BASE/bin"
 
 echo "==> 2/3 部署脚本与模板"
-# 唯一指向：运行时文件用软链接指回源码，不再复制副本。
-# 以后改源码即改运行时，杜绝「改了源码却没同步到运行目录」的漂移。
-for f in "${LINK_FILES[@]}" "${SWIFT_FILES[@]}"; do
-  ln -sfn "$SRC/$f" "$BASE/$f"
+# 复制成实体文件（见上方变量说明：软链接会被 launchd 拒绝执行）。
+# 先删掉可能存在的旧软链接，避免 cp 跟随链接写回源码。
+for f in "${DEPLOY_FILES[@]}" "${SWIFT_FILES[@]}"; do
+  [ -L "$BASE/$f" ] && /bin/rm -f "$BASE/$f"
+  cp "$SRC/$f" "$BASE/$f"
 done
-# bin 下既放编译产物，也放纯脚本工具（同样软链接，唯一指向源码）
-ln -sfn "$SRC/doubao-asr-check.py" "$BASE/bin/doubao-asr-check.py"
+# doubao-asr-check.py 是纯脚本工具，运行时放 bin/（与编译产物同目录）
+[ -L "$BASE/bin/doubao-asr-check.py" ] && /bin/rm -f "$BASE/bin/doubao-asr-check.py"
+cp "$SRC/doubao-asr-check.py" "$BASE/bin/doubao-asr-check.py"
 cp "$SRC/launchd/"*.plist "$BASE/launchd/"
-# 权限落在源码上一次即可；软链接跟随目标，无需对链接 chmod
+chmod 755 "$BASE"/*.sh
+chmod 644 "$BASE/bin/doubao-asr-check.py"
+# 记录源码路径与部署时间：sync-source.sh 据此校验/刷新，运行时副本仍以源码为准。
+printf 'source_dir=%s\ndeployed_at=%s\n' "$SRC" "$(date '+%Y-%m-%dT%H:%M:%S%z')" > "$BASE/.source-manifest"
 
 echo "==> 3/3 生成中文名外壳并加载 LaunchAgent"
 # launchd 在「登录项 — 允许在后台」里显示的是可执行文件名。

@@ -40,10 +40,18 @@ bash tools/remote-mic-watchdog/install.sh
 会编译工具、部署到 `~/Library/Application Support/RemoteMicWatchdog`，
 并加载两个 LaunchAgent（`com.peng.miremote-mute-guard`、`com.peng.miremote-watchdog`）。
 
-**唯一指向**：运行时目录里的脚本与源码都是指向本仓库 `tools/remote-mic-watchdog/`
-的软链接（`install.sh` 用 `ln -sfn` 部署），不是复制的副本。改源码即改运行时，
-不要再手动 `cp` 同步——2026-12-11 就吃过「改了源码没同步到运行目录」的亏。
-只有日志、state、编译产物（bin/miremote-*）、plist 是运行时生成的实体文件。
+**唯一真相源与同步**：源码在本仓库 `tools/remote-mic-watchdog/`，运行时目录里是
+**实体副本**（不是软链接）。曾经试过软链接指向桌面源码，结果 launchd 的 LaunchAgent
+执行时报 `Operation not permitted`、退出码 126，看门狗从安装起彻底停摆（2026-12-11 实测）。
+所以运行时必须是实体文件；改完源码后跑：
+
+```bash
+bash tools/remote-mic-watchdog/sync-source.sh          # 从源码刷新运行时副本
+bash tools/remote-mic-watchdog/sync-source.sh --check  # 只校验是否一致（CI/排障用）
+```
+
+`sync-source.sh` 以 `.source-manifest` 记录源码目录，防止同步到错误位置。
+日志、state、编译产物（bin/miremote-*）、plist 是运行时生成的文件，不参与同步。
 
 需要 `watchdog` 真的能重启驱动宿主/coreaudiod 时，再跑一次：
 
