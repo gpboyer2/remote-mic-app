@@ -1,5 +1,6 @@
 #!/bin/zsh
 set -euo pipefail
+source "${0:A:h}/lib/common.sh"
 
 ROOT="${0:A:h:h}"
 PACKAGE="${1:?usage: verify-doubao-driver-pkg.sh PACKAGE install|uninstall}"
@@ -13,10 +14,7 @@ EXPANDED="$WORK_DIR/expanded"
 PAYLOAD_FILES="$WORK_DIR/payload-files"
 
 cleanup() {
-  case "$WORK_DIR" in
-    /private/tmp/remote-mic-driver-package-verify.*) /bin/rm -rf -- "$WORK_DIR" ;;
-    *) print -u2 "refusing to clean unexpected verification path: $WORK_DIR" ;;
-  esac
+  safe_cleanup_dir "$WORK_DIR" "/private/tmp/remote-mic-driver-package-verify.*" "verification"
 }
 trap cleanup EXIT
 

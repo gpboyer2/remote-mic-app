@@ -1,6 +1,7 @@
 #!/bin/zsh
 set -euo pipefail
 umask 022
+source "${0:A:h}/lib/common.sh"
 
 ROOT="${0:A:h:h}"
 OUTPUT_DIR="$ROOT/dist"
@@ -51,10 +52,7 @@ DOWNLOAD_DIR="$WORK_DIR/download"
 RELEASE_NOTES="$WORK_DIR/release-notes.md"
 
 cleanup() {
-  case "$WORK_DIR" in
-    /private/tmp/remotemic-publish-release.*) /bin/rm -rf -- "$WORK_DIR" ;;
-    *) print -u2 "refusing to clean unexpected publish work path: $WORK_DIR" ;;
-  esac
+  safe_cleanup_dir "$WORK_DIR" "/private/tmp/remotemic-publish-release.*" "publish"
 }
 trap cleanup EXIT
 

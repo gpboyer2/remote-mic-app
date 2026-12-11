@@ -1,5 +1,6 @@
 #!/bin/zsh
 set -euo pipefail
+source "${0:A:h}/lib/common.sh"
 
 ROOT="${0:A:h:h}"
 OUTPUT_DIR="$ROOT/dist"
@@ -20,13 +21,11 @@ ATTACHED=0
 mkdir -p "$MOUNT_POINT"
 
 cleanup() {
+  # 先卸载挂载的 dmg（本脚本特有），再交给公共函数做白名单安全删除。
   if [[ "$ATTACHED" -eq 1 ]]; then
     hdiutil detach "$MOUNT_POINT" -quiet || true
   fi
-  case "$VERIFY_ROOT" in
-    /private/tmp/remote-mic-dmg-verify.*) rm -rf -- "$VERIFY_ROOT" ;;
-    *) print -u2 "refusing to clean unexpected verification path: $VERIFY_ROOT" ;;
-  esac
+  safe_cleanup_dir "$VERIFY_ROOT" "/private/tmp/remote-mic-dmg-verify.*" "verification"
 }
 trap cleanup EXIT
 

@@ -1,6 +1,7 @@
 #!/bin/zsh
 set -euo pipefail
 umask 022
+source "${0:A:h}/lib/common.sh"
 
 ROOT="${0:A:h:h}"
 OUTPUT_DIR="$ROOT/dist"
@@ -78,10 +79,7 @@ APP_NOTARY_ZIP="$WORK_DIR/Remote-Mic-$VERSION-notarization.zip"
 SPARKLE_ARCHIVES="$WORK_DIR/sparkle-archives"
 
 cleanup() {
-  case "$WORK_DIR" in
-    /private/tmp/remotemic-notarize-release.*) /bin/rm -rf -- "$WORK_DIR" ;;
-    *) print -u2 "refusing to clean unexpected notarization work path: $WORK_DIR" ;;
-  esac
+  safe_cleanup_dir "$WORK_DIR" "/private/tmp/remotemic-notarize-release.*" "notarization"
 }
 trap cleanup EXIT
 

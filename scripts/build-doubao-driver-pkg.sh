@@ -1,5 +1,6 @@
 #!/bin/zsh
 set -euo pipefail
+source "${0:A:h}/lib/common.sh"
 
 ROOT="${0:A:h:h}"
 OUTPUT_DIR="$ROOT/dist"
@@ -20,10 +21,7 @@ UNSIGNED_INSTALL_PACKAGE="$WORK_DIR/Install Remote Mic-unsigned.pkg"
 UNSIGNED_UNINSTALL_PACKAGE="$WORK_DIR/Uninstall Remote Mic-unsigned.pkg"
 
 cleanup() {
-  case "$WORK_DIR" in
-    "$OUTPUT_DIR/.doubao-driver-package."*) /bin/rm -rf -- "$WORK_DIR" ;;
-    *) print -u2 "refusing to clean unexpected work path: $WORK_DIR" ;;
-  esac
+  safe_cleanup_dir "$WORK_DIR" "$OUTPUT_DIR/.doubao-driver-package.*" "work"
 }
 trap cleanup EXIT
 
