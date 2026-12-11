@@ -27,10 +27,7 @@ THRESHOLD_DB=-50        # 回读峰值高于这个值才算「环回正常」
 # ---- 豆包 ASR 自愈参数（2026-12-11 改用「开麦却不出字」判据） ----
 DOUBAO_PROCESS="DoubaoIme"
 DOUBAO_GRACE_SECONDS=3600      # 冷启动期不判故障：刚起来还没经历过完整会话
-DOUBAO_FAIL_THRESHOLD=3        # 连续 N 次会话都「开麦没出字」才算真故障
-DOUBAO_MISS_THRESHOLD=2        # 连续 N 轮检查都命中故障才动手（每轮 10 分钟）
-DOUBAO_IDLE_MIN_SECONDS=60     # 用户正在操作时只记 deferred，不打断打字
-DOUBAO_STATE="$BASE/doubao-stream.state"
+DOUBAO_FAIL_THRESHOLD=2        # 连续 N 次会话都「开麦没出字」才算真故障（用户要求 2 次）
 ASR_CHECK="$BASE/bin/doubao-asr-check.py"
 LOG_LOOKBACK_MINUTES=20        # 覆盖 StartInterval(10min) 两轮，够取到最近几次会话
 
@@ -169,43 +166,23 @@ check_doubao_stream() {
   case "${sessions:-}" in ''|*[!0-9]*) log "DOUBAO skipped reason=asr_parse_failed pid=$pid"; return 0 ;; esac
   case "${consecutive:-}" in ''|*[!0-9]*) log "DOUBAO skipped reason=asr_parse_failed pid=$pid"; return 0 ;; esac
 
-  # 没有会话 = 用户没说话，不是故障。直接清零，别让旧失败累积。
+  # 没有会话 = 用户没说话，不是故障。
   if [ "${sessions:-0}" -eq 0 ]; then
-    state_write_int "$DOUBAO_STATE" 0
     log "DOUBAO skipped reason=no_sessions pid=$pid（用户未说话，正常）"
     return 0
   fi
 
-  # 最近几次里有出字 = 通道是好的，清零。
+  # 最近几次里有出字 = 通道是好的。
   if [ "${consecutive:-0}" -lt "$DOUBAO_FAIL_THRESHOLD" ]; then
-    state_write_int "$DOUBAO_STATE" 0
     log "DOUBAO ok pid=$pid sessions=$sessions consecutive_failed=$consecutive"
     return 0
   fi
 
-  # 连续 N 次会话「开麦无出字」——真故障。累计到阈值才动手，防抖。
-  miss=$(state_read_int "$DOUBAO_STATE" 0)
-  miss=$((miss + 1))
-  state_write_int "$DOUBAO_STATE" "$miss"
-  log "DOUBAO stream=stuck pid=$pid sessions=$sessions consecutive_failed=$consecutive miss=${miss}/${DOUBAO_MISS_THRESHOLD} detail=$sum"
-
-  if [ "$miss" -lt "$DOUBAO_MISS_THRESHOLD" ]; then
-    return 1
-  fi
-
-  # 读不到空闲时间时按「正在操作」处理：宁可多等一轮，也不在你打字时掐掉输入法。
-  if ! idle=$(hid_idle_seconds); then
-    log "DOUBAO RECOVER deferred reason=idle_unknown"
-    return 1
-  fi
-  if awk -v i="$idle" -v t="$DOUBAO_IDLE_MIN_SECONDS" 'BEGIN{exit !(i < t)}'; then
-    log "DOUBAO RECOVER deferred reason=user_active idle=${idle}s"
-    return 1
-  fi
-
-  log "DOUBAO RECOVER restart pid=$pid reason=consecutive_no_text miss=$miss"
+  # 连续 2 次会话「开麦无出字」= 真故障，立刻恢复一次，不再等下一轮、不再看空闲。
+  # 用户明确要求「立刻」；护栏保留两条：正常出字即跳过、无会话不动，
+  # 所以正常说话时本函数在上面就 return 了，永远不会走到这里。
+  log "DOUBAO RECOVER restart pid=$pid reason=consecutive_no_text consecutive=$consecutive"
   if newpid=$(restart_doubao "$pid"); then
-    state_write_int "$DOUBAO_STATE" 0
     log "DOUBAO RECOVER done new_pid=${newpid}（下一轮复查是否出字）"
     return 0
   fi
