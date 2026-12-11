@@ -101,6 +101,29 @@ state_write_int() {
   printf '%s\n' "$value" > "$file" 2>/dev/null
 }
 
+# ---- JSON 标量字段（公共工具） ----
+# 从 stdin 的 JSON 里取一个标量字段并打印。取不到（空/损坏/键不存在）返回 1，
+# 绝不打印默认值——「解析失败」必须和「值恰好是 0」区分开，否则会把探针坏掉
+# 当成「没有会话」或「没有故障」，静默吞掉问题（2026-12-11 diff 审查发现）。
+json_field() {
+  local key="$1"
+  python3 -c 'import json,sys
+try:
+    v = json.load(sys.stdin).get(sys.argv[1])
+    if v is None: sys.exit(1)
+    print(v)
+except Exception:
+    sys.exit(1)
+' "$key" 2>/dev/null
+}
+
+# 从 JSON 文件取标量字段；文件缺失/损坏返回 1。复用 json_field，只共用一套解析口径。
+json_field_file() {
+  local file="$1" key="$2"
+  [ -f "$file" ] || return 1
+  json_field "$key" < "$file"
+}
+
 # ---- 单实例锁 ----
 #
 # 为什么需要：launchd 的 RunAtLoad 与 StartInterval 会撞上手动执行，

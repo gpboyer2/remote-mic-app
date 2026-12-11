@@ -76,13 +76,12 @@ check_loopback() {
 }
 
 last_root_fix() {
-  [ -f "$STATE" ] && python3 - "$STATE" <<'PY' 2>/dev/null || echo 0
-import json,sys
-try:
-    print(int(json.load(open(sys.argv[1])).get("lastRootFix", 0)))
-except Exception:
-    print(0)
-PY
+  # 解析失败返回 0 秒（等于没做过 root 修复，最保守），但和「字段恰好为 0」共用口径。
+  local v
+  v=$(json_field_file "$STATE" lastRootFix) || v=0
+  # 必须守住整数口径：文件若被手改成非数字，算术比较会报错
+  case "$v" in ''|*[!0-9]*) v=0 ;; esac
+  printf '%s\n' "$v"
 }
 
 save_root_fix() {
@@ -128,7 +127,10 @@ restart_doubao() {
       return 0
     fi
   done
-  log "DOUBAO RECOVER failed reason=not_relaunched waited=30s"
+  # 历史日志显示系统最终会重新拉起输入法，只是可能要十几分钟。
+  # 这里不额外 open 主 App（会弹窗打扰，属于在故障链路上加变量），
+  # 等满窗口仍没起来就大声告警；下一轮 pid 为空会记 not_running，不会反复 kill。
+  log "DOUBAO RECOVER CRITICAL 输入法被杀后未及时恢复，请手动切换输入法或重启豆包"
   return 1
 }
 
@@ -154,8 +156,18 @@ check_doubao_stream() {
     return 0
   fi
 
-  sessions=$(printf '%s' "$sum" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sessions"])' 2>/dev/null) || sessions=0
-  consecutive=$(printf '%s' "$sum" | python3 -c 'import json,sys; print(json.load(sys.stdin)["consecutive_failed"])' 2>/dev/null) || consecutive=0
+  # 解析失败必须当成「未知」跳过，不能吞成 0——否则探针坏掉会被当成「没出字」误杀。
+  sessions=$(printf '%s' "$sum" | json_field sessions) || {
+    log "DOUBAO skipped reason=asr_parse_failed pid=$pid"
+    return 0
+  }
+  consecutive=$(printf '%s' "$sum" | json_field consecutive_failed) || {
+    log "DOUBAO skipped reason=asr_parse_failed pid=$pid"
+    return 0
+  }
+
+  case "${sessions:-}" in ''|*[!0-9]*) log "DOUBAO skipped reason=asr_parse_failed pid=$pid"; return 0 ;; esac
+  case "${consecutive:-}" in ''|*[!0-9]*) log "DOUBAO skipped reason=asr_parse_failed pid=$pid"; return 0 ;; esac
 
   # 没有会话 = 用户没说话，不是故障。直接清零，别让旧失败累积。
   if [ "${sessions:-0}" -eq 0 ]; then
