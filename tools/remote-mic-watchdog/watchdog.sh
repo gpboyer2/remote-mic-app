@@ -90,10 +90,16 @@ save_root_fix() {
   printf '{"lastRootFix":%s,"lastFixAt":"%s"}\n' "$now" "$(date '+%Y-%m-%dT%H:%M:%S%z')" > "$STATE"
 }
 
-# ---- 豆包流式 ASR 通道自愈（2026-11-25 实战） ----
-# 现象：豆包进「识别中」却一个字不出。根因不是遥控器/虚拟声卡，而是豆包连跑两天后
-# 流式 ASR 的 audio-ime-ws WebSocket 掉了，只剩批量通道。重启豆包即恢复。
-# 判据：Clash 连接表里有没有这条 ws；连续两轮缺失、且用户不在操作时才重启。
+# ---- 豆包流式 ASR 通道：只观察，不自动重启（2026-12-11 纠偏） ----
+# 历史：2026-11-25 曾据 Clash 连接表里的 audio-ime-ws 缺失，自动 kill DoubaoIme 自愈。
+# 2026-12-11 日志倒查证明这是误判：
+#   1. audio-ime-ws 是「正在识别」时才建立的按需连接，用户不说话时本来就不在表里；
+#      watchdog 每 10 分钟查一次，连续两轮（20 分钟没说话）就判「通道死了」。
+#   2. 实测通道健康时连接表里也有这条 ws，判据本身分不清「空闲」和「故障」。
+#   3. 后果：每 ~70 分钟 kill 一次 DoubaoIme，kill 后 3 秒 pgrep 不到新进程就记
+#      not_relaunched，实际要 10-30 分钟才被系统拉起——这段空窗正是「转不了文字」。
+# 真正的长跑失效要看豆包日志 FindAvailableStream 失败且无 Inserting text，
+# 不能拿 Clash 连接表当判据。在拿到可靠信号前，只记录状态，绝不自动杀输入法。
 
 # 0=有 ws，1=没有 ws，2=无法判断（Clash 不在 / 查询失败 / 没有具体域名，不能只凭 IP 猜）
 doubao_audio_ws_state() {
@@ -105,7 +111,7 @@ doubao_audio_ws_state() {
   printf '%s' "$json" | grep -q "$DOUBAO_WS_MARKER"
 }
 
-# 重启豆包并等它回来。返回 0 表示拿到了新 PID 且流程码齐全，1 表示没拉起来。
+# 保留函数但不再被调用：留作将来拿到可靠判据（豆包日志侧）后恢复自动恢复用。
 restart_doubao() {
   local pid="$1" newpid
   kill "$pid" 2>/dev/null || return 1
@@ -119,14 +125,13 @@ restart_doubao() {
 }
 
 check_doubao_stream() {
-  local pid up rc miss idle
+  local pid up rc
   pid=$(proc_pid "$DOUBAO_PROCESS")
   if [ -z "${pid:-}" ]; then
     log "DOUBAO skipped reason=not_running"
     return 0
   fi
 
-  # 取不到运行时长 = 未知，不是「刚启动」。未知时跳过判定，避免把未知当成 0 反复重启。
   if ! up=$(proc_uptime_seconds "$pid"); then
     log "DOUBAO skipped reason=uptime_unknown pid=$pid"
     return 0
@@ -137,43 +142,11 @@ check_doubao_stream() {
   fi
 
   doubao_audio_ws_state; rc=$?
-  if [ "$rc" -eq 2 ]; then
-    log "DOUBAO skipped reason=clash_unavailable pid=$pid"
-    return 0
-  fi
-  if [ "$rc" -eq 0 ]; then
-    state_write_int "$DOUBAO_STATE" 0
-    log "DOUBAO stream=ok pid=$pid uptime=${up}s"
-    return 0
-  fi
-
-  miss=$(state_read_int "$DOUBAO_STATE" 0)
-  miss=$((miss + 1))
-  state_write_int "$DOUBAO_STATE" "$miss"
-  log "DOUBAO stream=missing pid=$pid uptime=${up}s miss=${miss}/${DOUBAO_MISS_THRESHOLD}"
-
-  if [ "$miss" -lt "$DOUBAO_MISS_THRESHOLD" ]; then
-    return 1
-  fi
-
-  # 读不到空闲时间时按「正在操作」处理：宁可多等一轮，也不在你打字时掐掉输入法。
-  if ! idle=$(hid_idle_seconds); then
-    log "DOUBAO RECOVER deferred reason=idle_unknown"
-    return 1
-  fi
-  if awk -v i="$idle" -v t="$DOUBAO_IDLE_MIN_SECONDS" 'BEGIN{exit !(i < t)}'; then
-    log "DOUBAO RECOVER deferred reason=user_active idle=${idle}s"
-    return 1
-  fi
-
-  log "DOUBAO RECOVER restart pid=$pid reason=audio_ime_ws_missing miss=${miss}"
-  local newpid
-  if newpid=$(restart_doubao "$pid"); then
-    state_write_int "$DOUBAO_STATE" 0
-    log "DOUBAO RECOVER done new_pid=${newpid}（下一轮复查 ws）"
-  else
-    return 1
-  fi
+  case "$rc" in
+    0) log "DOUBAO observe stream=present pid=$pid uptime=${up}s" ;;
+    1) log "DOUBAO observe stream=absent pid=$pid uptime=${up}s（空闲属正常，不自动重启）" ;;
+    2) log "DOUBAO observe reason=clash_unavailable pid=$pid" ;;
+  esac
   return 0
 }
 
