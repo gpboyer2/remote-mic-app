@@ -40,6 +40,11 @@ bash tools/remote-mic-watchdog/install.sh
 会编译工具、部署到 `~/Library/Application Support/RemoteMicWatchdog`，
 并加载两个 LaunchAgent（`com.peng.miremote-mute-guard`、`com.peng.miremote-watchdog`）。
 
+**唯一指向**：运行时目录里的脚本与源码都是指向本仓库 `tools/remote-mic-watchdog/`
+的软链接（`install.sh` 用 `ln -sfn` 部署），不是复制的副本。改源码即改运行时，
+不要再手动 `cp` 同步——2026-12-11 就吃过「改了源码没同步到运行目录」的亏。
+只有日志、state、编译产物（bin/miremote-*）、plist 是运行时生成的实体文件。
+
 需要 `watchdog` 真的能重启驱动宿主/coreaudiod 时，再跑一次：
 
 ```bash
@@ -81,25 +86,24 @@ plist 的 `ProgramArguments` 指向外壳，外壳再 `exec` 真正的脚本。
 
 2026-11-19 那次绕了两个小时，就是跳过了第 1 步。
 
-## 豆包流式通道自愈（2026-11-25）
+## 豆包 ASR 自愈（2026-11-25 建立，2026-12-11 换判据）
 
 现象：豆包进「识别中」却一个字不出。遥控器、BLE、虚拟声卡、环回探针全绿，
 豆包也确实在 MiRemoteV 上开了麦——问题不在前三层。
 
-根因：豆包连跑约两天后，流式 ASR 的 `audio-ime-ws` WebSocket 掉了，只剩批量通道；
-重启豆包重建这条 ws 即恢复。判据在 Clash 连接表：正常时能看到
-`frontier5-audio-ime-ws-lf.doubao.com`，故障时只剩 `frontier-ime` 与 `ark`。
+**判据的教训**：最初用 Clash 连接表里有没有 `audio-ime-ws` 这条 WebSocket 判断，
+结果每约 70 分钟误杀一次输入法——那条 ws 是「正在识别」时才建的按需连接，
+用户没说话时本来就不在，watchdog 把「空闲」当成了「故障」，
+而 kill 后系统要十几分钟才拉起输入法，那段空窗正是「转不了文字」。
 
-`watchdog.sh` 每轮先查一次：
+**现行判据**（`doubao-asr-check.py` 读豆包自己的 unified log）：
+- 同线程一次「开麦→关麦」= 一次会话；关麦后 25 秒内有 `Inserting text` 才算真出字；
+- 没会话 = 用户没说话，跳过；有出字 = 通道正常，清零；
+- 连续 3 次会话都没出字才算真故障，再连续 2 轮命中、且 HID 空闲 ≥ 60 秒才 `kill`。
+- `kill` 后轮询最多 30 秒等新 PID；起不来记 `CRITICAL`，不会反复 kill。
 
-- Clash 不在或查不到 → 记 `DOUBAO skipped reason=clash_unavailable`，不动；
-- 豆包启动不足 1 小时 → 记 `startup_grace`，不动（冷启动期 ws 本来就还没建）；
-- `audio-ime-ws` 在 → 记 `DOUBAO stream=ok`；
-- 连续两轮缺失 → 若 HID 空闲 ≥ 60 秒才 `kill` 豆包（launchd 自动拉起），
-  否则记 `DOUBAO RECOVER deferred reason=user_active`，下一轮再试。
-
-Clash 的 unix socket 默认 `/tmp/verge/verge-mihomo.sock`，可用
-`MIREMOTE_CLASH_SOCK` 覆盖。
+`watchdog.sh` 每轮先查一次，任何一步「取不到数据」都记 `skipped`，
+绝不把未知当成故障——宁可不动，也不在测不准时做不可逆动作。
 
 ## 边界
 
