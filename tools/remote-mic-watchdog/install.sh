@@ -17,7 +17,9 @@ BASE="$HOME/Library/Application Support/RemoteMicWatchdog"
 AGENTS="$HOME/Library/LaunchAgents"
 CURRENT_UID="$(id -u)"
 LABELS=(com.peng.miremote-mute-guard com.peng.miremote-watchdog)
-FILES=(build.sh lib.sh watchdog.sh mute-guard.sh install-helper.sh uninstall-helper.sh doubao-asr-check.py)
+# 运行时直接执行的脚本/源码：软链接到本仓库源码目录。
+# 唯一真相源在源码，改一次处处生效；cp 出去的副本会漂移（2026-12-11 判据改动的教训）。
+LINK_FILES=(build.sh lib.sh watchdog.sh mute-guard.sh install-helper.sh uninstall-helper.sh)
 SWIFT_FILES=(CoreAudioDevice.swift probe.swift unmute.swift level.swift)
 
 mkdir -p "$BASE/bin" "$BASE/launchd" "$AGENTS"
@@ -26,15 +28,15 @@ echo "==> 1/3 编译工具"
 bash "$SRC/build.sh" "$BASE/bin"
 
 echo "==> 2/3 部署脚本与模板"
-for f in "${FILES[@]}"; do
-  cp "$SRC/$f" "$BASE/$f"
+# 唯一指向：运行时文件用软链接指回源码，不再复制副本。
+# 以后改源码即改运行时，杜绝「改了源码却没同步到运行目录」的漂移。
+for f in "${LINK_FILES[@]}" "${SWIFT_FILES[@]}"; do
+  ln -sfn "$SRC/$f" "$BASE/$f"
 done
-for f in "${SWIFT_FILES[@]}"; do
-  # 源码也要落地：换机器或排查时，运行时目录能独立构建，不依赖这份仓库
-  cp "$SRC/$f" "$BASE/$f"
-done
+# bin 下既放编译产物，也放纯脚本工具（同样软链接，唯一指向源码）
+ln -sfn "$SRC/doubao-asr-check.py" "$BASE/bin/doubao-asr-check.py"
 cp "$SRC/launchd/"*.plist "$BASE/launchd/"
-chmod 755 "$BASE"/*.sh
+# 权限落在源码上一次即可；软链接跟随目标，无需对链接 chmod
 
 echo "==> 3/3 生成中文名外壳并加载 LaunchAgent"
 # launchd 在「登录项 — 允许在后台」里显示的是可执行文件名。
