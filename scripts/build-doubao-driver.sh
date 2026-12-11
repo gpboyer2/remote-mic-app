@@ -1,5 +1,6 @@
 #!/bin/zsh
 set -euo pipefail
+source "${0:A:h}/lib/common.sh"
 
 ROOT="${0:A:h:h}"
 BLACKHOLE_TAG="v0.7.1"
@@ -31,14 +32,8 @@ if [[ "$REQUIRE_DEVELOPER_ID_SIGNING" == "1" && "$SIGNING_IDENTITY" == "-" ]]; t
   exit 1
 fi
 
-case "$WORK_ROOT" in
-  "$ROOT"/.build/doubao-driver) ;;
-  *) print -u2 "refusing to clean unexpected work path: $WORK_ROOT"; exit 1 ;;
-esac
-case "$OUTPUT" in
-  "$ROOT"/dist/*.driver) ;;
-  *) print -u2 "refusing to replace unexpected output path: $OUTPUT"; exit 1 ;;
-esac
+assert_safe_path "$WORK_ROOT" "$ROOT/.build/doubao-driver" "work" || exit 1
+assert_safe_path "$OUTPUT" "$ROOT/dist/*.driver" "output" || exit 1
 
 rm -rf -- "$WORK_ROOT" "$OUTPUT"
 mkdir -p "${WORK_ROOT:h}" "${OUTPUT:h}"

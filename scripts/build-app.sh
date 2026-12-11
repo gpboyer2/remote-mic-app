@@ -1,6 +1,7 @@
 #!/bin/zsh
 set -euo pipefail
 umask 022
+source "${0:A:h}/lib/common.sh"
 
 ROOT="${0:A:h:h}"
 CONFIGURATION="${CONFIGURATION:-release}"
@@ -31,10 +32,7 @@ fi
 xcrun swift build -c "$CONFIGURATION" --triple arm64-apple-macosx13.0
 BIN_PATH="$(xcrun swift build -c "$CONFIGURATION" --triple arm64-apple-macosx13.0 --show-bin-path)/$APP_NAME"
 
-case "$APP_DIR" in
-  "$ROOT/dist/"*.app) ;;
-  *) print -u2 "refusing to clean unexpected app path: $APP_DIR"; exit 1 ;;
-esac
+assert_safe_path "$APP_DIR" "$ROOT/dist/*.app" "app" || exit 1
 rm -rf -- "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 test -d "$SPARKLE_FRAMEWORK"
