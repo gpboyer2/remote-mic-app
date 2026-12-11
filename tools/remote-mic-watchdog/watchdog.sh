@@ -24,14 +24,15 @@ HELPER="/usr/local/bin/miremote-audio-fix"
 COOLDOWN_SECONDS=1800   # 两次 root 级修复之间至少 30 分钟
 THRESHOLD_DB=-50        # 回读峰值高于这个值才算「环回正常」
 
-# ---- 豆包流式自愈参数 ----
+# ---- 豆包 ASR 自愈参数（2026-12-11 改用「开麦却不出字」判据） ----
 DOUBAO_PROCESS="DoubaoIme"
-DOUBAO_WS_MARKER="audio-ime-ws"
-DOUBAO_CLASH_SOCK="${MIREMOTE_CLASH_SOCK:-/tmp/verge/verge-mihomo.sock}"
-DOUBAO_GRACE_SECONDS=3600      # 冷启动期：ws 本来就还没建起来，不判故障
-DOUBAO_MISS_THRESHOLD=2        # 连续两轮缺失才动手，避免网络瞬断误杀
+DOUBAO_GRACE_SECONDS=3600      # 冷启动期不判故障：刚起来还没经历过完整会话
+DOUBAO_FAIL_THRESHOLD=3        # 连续 N 次会话都「开麦没出字」才算真故障
+DOUBAO_MISS_THRESHOLD=2        # 连续 N 轮检查都命中故障才动手（每轮 10 分钟）
 DOUBAO_IDLE_MIN_SECONDS=60     # 用户正在操作时只记 deferred，不打断打字
 DOUBAO_STATE="$BASE/doubao-stream.state"
+ASR_CHECK="$BASE/bin/doubao-asr-check.py"
+LOG_LOOKBACK_MINUTES=20        # 覆盖 StartInterval(10min) 两轮，够取到最近几次会话
 
 mkdir -p "$BASE"
 # shellcheck source=lib.sh
@@ -90,42 +91,49 @@ save_root_fix() {
   printf '{"lastRootFix":%s,"lastFixAt":"%s"}\n' "$now" "$(date '+%Y-%m-%dT%H:%M:%S%z')" > "$STATE"
 }
 
-# ---- 豆包流式 ASR 通道：只观察，不自动重启（2026-12-11 纠偏） ----
-# 历史：2026-11-25 曾据 Clash 连接表里的 audio-ime-ws 缺失，自动 kill DoubaoIme 自愈。
-# 2026-12-11 日志倒查证明这是误判：
-#   1. audio-ime-ws 是「正在识别」时才建立的按需连接，用户不说话时本来就不在表里；
-#      watchdog 每 10 分钟查一次，连续两轮（20 分钟没说话）就判「通道死了」。
-#   2. 实测通道健康时连接表里也有这条 ws，判据本身分不清「空闲」和「故障」。
-#   3. 后果：每 ~70 分钟 kill 一次 DoubaoIme，kill 后 3 秒 pgrep 不到新进程就记
-#      not_relaunched，实际要 10-30 分钟才被系统拉起——这段空窗正是「转不了文字」。
-# 真正的长跑失效要看豆包日志 FindAvailableStream 失败且无 Inserting text，
-# 不能拿 Clash 连接表当判据。在拿到可靠信号前，只记录状态，绝不自动杀输入法。
+# ---- 豆包 ASR 自愈（2026-12-11 换成可靠判据，恢复动手） ----
+# 旧判据 Clash 里有没有 audio-ime-ws 是错的：那是按需连接，用户不说话时就没有，
+# 结果每 ~70 分钟误杀一次输入法，造成 10-30 分钟「转不了文字」空窗。
+# 新判据看豆包自己的日志：一次会话 = 同线程「开麦→关麦」，关麦后 25 秒内有
+# Inserting text 才算真出字。连续 3 次会话都没出字 = 真故障；没会话 = 没说话，跳过。
 
-# 0=有 ws，1=没有 ws，2=无法判断（Clash 不在 / 查询失败 / 没有具体域名，不能只凭 IP 猜）
-doubao_audio_ws_state() {
-  local json
-  [ -S "$DOUBAO_CLASH_SOCK" ] || return 2
-  json=$(curl -s --max-time 3 --unix-socket "$DOUBAO_CLASH_SOCK" \
-    "http://localhost/connections" 2>/dev/null) || return 2
-  [ -n "${json:-}" ] || return 2
-  printf '%s' "$json" | grep -q "$DOUBAO_WS_MARKER"
+# 输出一行 JSON：{sessions, failed, consecutive_failed, details}
+# 取不到日志/脚本时返回非 0，调用方必须当作「未知」跳过，不能当故障。
+doubao_asr_summary() {
+  [ -f "$ASR_CHECK" ] || return 2
+  local now start end out
+  now=$(date +%s)
+  start=$(date -r $((now - LOG_LOOKBACK_MINUTES * 60)) '+%Y-%m-%d %H:%M:%S')
+  end=$(date '+%Y-%m-%d %H:%M:%S')
+  # 注意：本脚本定义了 log() 写日志，会遮蔽系统的 /usr/bin/log。
+  # 这里必须用绝对路径调系统 log show，否则变成 log_timed("show ...")。
+  out=$(/usr/bin/log show \
+    --predicate 'process == "DoubaoIme" AND (eventMessage CONTAINS[c] "Inserting text" OR eventMessage CONTAINS[c] "kAudioDevicePropertyDeviceIsRunning")' \
+    --start "$start" --end "$end" --style compact 2>/dev/null \
+    | python3 "$ASR_CHECK") || return 2
+  [ -n "${out:-}" ] || return 2
+  printf '%s\n' "$out"
 }
 
-# 保留函数但不再被调用：留作将来拿到可靠判据（豆包日志侧）后恢复自动恢复用。
+# 重启豆包输入法并等它真正回来。旧版只等 3 秒就判失败，实际系统要几分钟才拉起。
+# 返回 0 表示拿到新 PID（与旧 PID 不同），1 表示超时没回来。
 restart_doubao() {
-  local pid="$1" newpid
-  kill "$pid" 2>/dev/null || return 1
-  sleep 3
-  newpid=$(proc_pid "$DOUBAO_PROCESS")
-  if [ -z "${newpid:-}" ]; then
-    log "DOUBAO RECOVER failed reason=not_relaunched"
-    return 1
-  fi
-  printf '%s\n' "$newpid"
+  local oldpid="$1" newpid i
+  kill "$oldpid" 2>/dev/null || return 1
+  for i in $(seq 1 30); do
+    sleep 1
+    newpid=$(proc_pid "$DOUBAO_PROCESS")
+    if [ -n "${newpid:-}" ] && [ "$newpid" != "$oldpid" ]; then
+      printf '%s\n' "$newpid"
+      return 0
+    fi
+  done
+  log "DOUBAO RECOVER failed reason=not_relaunched waited=30s"
+  return 1
 }
 
 check_doubao_stream() {
-  local pid up rc
+  local pid up sum sessions consecutive miss idle newpid
   pid=$(proc_pid "$DOUBAO_PROCESS")
   if [ -z "${pid:-}" ]; then
     log "DOUBAO skipped reason=not_running"
@@ -141,13 +149,55 @@ check_doubao_stream() {
     return 0
   fi
 
-  doubao_audio_ws_state; rc=$?
-  case "$rc" in
-    0) log "DOUBAO observe stream=present pid=$pid uptime=${up}s" ;;
-    1) log "DOUBAO observe stream=absent pid=$pid uptime=${up}s（空闲属正常，不自动重启）" ;;
-    2) log "DOUBAO observe reason=clash_unavailable pid=$pid" ;;
-  esac
-  return 0
+  if ! sum=$(doubao_asr_summary); then
+    log "DOUBAO skipped reason=asr_probe_unavailable pid=$pid"
+    return 0
+  fi
+
+  sessions=$(printf '%s' "$sum" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sessions"])' 2>/dev/null) || sessions=0
+  consecutive=$(printf '%s' "$sum" | python3 -c 'import json,sys; print(json.load(sys.stdin)["consecutive_failed"])' 2>/dev/null) || consecutive=0
+
+  # 没有会话 = 用户没说话，不是故障。直接清零，别让旧失败累积。
+  if [ "${sessions:-0}" -eq 0 ]; then
+    state_write_int "$DOUBAO_STATE" 0
+    log "DOUBAO skipped reason=no_sessions pid=$pid（用户未说话，正常）"
+    return 0
+  fi
+
+  # 最近几次里有出字 = 通道是好的，清零。
+  if [ "${consecutive:-0}" -lt "$DOUBAO_FAIL_THRESHOLD" ]; then
+    state_write_int "$DOUBAO_STATE" 0
+    log "DOUBAO ok pid=$pid sessions=$sessions consecutive_failed=$consecutive"
+    return 0
+  fi
+
+  # 连续 N 次会话「开麦无出字」——真故障。累计到阈值才动手，防抖。
+  miss=$(state_read_int "$DOUBAO_STATE" 0)
+  miss=$((miss + 1))
+  state_write_int "$DOUBAO_STATE" "$miss"
+  log "DOUBAO stream=stuck pid=$pid sessions=$sessions consecutive_failed=$consecutive miss=${miss}/${DOUBAO_MISS_THRESHOLD} detail=$sum"
+
+  if [ "$miss" -lt "$DOUBAO_MISS_THRESHOLD" ]; then
+    return 1
+  fi
+
+  # 读不到空闲时间时按「正在操作」处理：宁可多等一轮，也不在你打字时掐掉输入法。
+  if ! idle=$(hid_idle_seconds); then
+    log "DOUBAO RECOVER deferred reason=idle_unknown"
+    return 1
+  fi
+  if awk -v i="$idle" -v t="$DOUBAO_IDLE_MIN_SECONDS" 'BEGIN{exit !(i < t)}'; then
+    log "DOUBAO RECOVER deferred reason=user_active idle=${idle}s"
+    return 1
+  fi
+
+  log "DOUBAO RECOVER restart pid=$pid reason=consecutive_no_text miss=$miss"
+  if newpid=$(restart_doubao "$pid"); then
+    state_write_int "$DOUBAO_STATE" 0
+    log "DOUBAO RECOVER done new_pid=${newpid}（下一轮复查是否出字）"
+    return 0
+  fi
+  return 1
 }
 
 restart_app() {
