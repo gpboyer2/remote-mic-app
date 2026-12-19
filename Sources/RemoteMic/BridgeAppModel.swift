@@ -326,11 +326,23 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
                       self.started,
                       self.audioRecoveryGeneration == generation
                 else { return }
+                // 设备列表始终刷新：即使引擎仍绑定正确，插拔设备也要反映到界面上。
+                self.refreshAudioDevices()
+                // 2026-12-19：驱动宿主重启（如 BlackHole）会连续广播硬件变化，每次通知都
+                // 重建 AVAudioEngine 会形成「重建→再通知」风暴（实测每 1.5 秒一次、持续数分钟），
+                // 期间写进虚拟声卡的语音断流，豆包就收不到声音。绑定仍然正确时直接跳过重建；
+                // system_wake 例外：唤醒后必须重绑，这是 2026-11-04 外放复发点的修复。
+                if reason != "system_wake", self.audioOutput.isBoundToSelectedDevice {
+                    AppLogger.shared.write(
+                        "AUDIO RECOVERY skipped id=\(generation) reason=still_bound detail=\(details)"
+                    )
+                    self.audioRecoveryWorkItem = nil
+                    return
+                }
                 AppLogger.shared.write(
                     "AUDIO RECOVERY begin id=\(generation) reason=\(reason) detail=\(details) " +
                         "state={\(self.audioOutput.diagnosticState())}"
                 )
-                self.refreshAudioDevices()
                 self.applyAudioSettings(reason: "recovery_\(reason)")
                 AppLogger.shared.write(
                     "AUDIO RECOVERY completed id=\(generation) reason=\(reason) " +
